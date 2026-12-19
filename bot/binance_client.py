@@ -228,6 +228,23 @@ class BinanceFuturesClient:
         )
         return valid
 
+    async def fetch_top_gainers_and_losers(
+        self,
+        mode: str = "paper",
+        top_n: int = 25,
+        min_quote_volume: float = 5_000_000.0,
+        excluded_symbols: Optional[set[str]] = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Fetch active USDT perpetuals split into Top N 24h Gainers and Top N 24h Losers."""
+        all_tickers = await self.fetch_active_usdt_tickers(
+            mode=mode,
+            min_quote_volume=min_quote_volume,
+            excluded_symbols=excluded_symbols,
+        )
+        gainers = sorted(all_tickers, key=lambda x: x["priceChangePercent"], reverse=True)[:top_n]
+        losers = sorted(all_tickers, key=lambda x: x["priceChangePercent"])[:top_n]
+        return {"gainers": gainers, "losers": losers}
+
     async def fetch_klines(
         self,
         symbol: str,
