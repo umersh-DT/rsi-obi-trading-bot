@@ -12,6 +12,7 @@ venv/
 !.env.example
 dashboard_password.txt
 data/
+reports/
 *.log
 *.lock
 *.tar

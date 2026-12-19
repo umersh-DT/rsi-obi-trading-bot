@@ -7,9 +7,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from bot.config import DATA_DIR
+from bot.config import BASE_DIR
 
-OBI_LOG_PATH: Path = DATA_DIR / "obi_signals.csv"
+OBI_LOG_PATH: Path = BASE_DIR / "reports" / "live_obi_signals.csv"
 
 OBI_CSV_HEADERS = [
     "timestamp_utc",

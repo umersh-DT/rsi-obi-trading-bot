@@ -1,4 +1,4 @@
-"""Summarize live Order Book Imbalance (OBI) vs. trade outcomes from data/obi_signals.csv."""
+"""Plain-English summary report of your live Order Book Imbalance paper test (reports/live_obi_signals.csv)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from bot.obi_logger import OBI_LOG_PATH
 
 def summarize(path: Path = OBI_LOG_PATH) -> None:
     if not path.exists():
-        print(f"No log file yet at {path}. Run the bot in Paper Mode to collect signals.")
+        print(f"No log file yet at {path}.")
+        print("Run 'paper_obi_tracker.py' in Paper Mode first to start collecting live OBI signals.")
         return
 
     closed: list[dict[str, str]] = []
@@ -27,11 +28,11 @@ def summarize(path: Path = OBI_LOG_PATH) -> None:
             elif ev == "SKIPPED_BY_OBI":
                 skipped_count += 1
 
-    print(f"\n=== Order Book Imbalance Paper Test Summary ({path.name}) ===")
-    print(f"Signals Logged: {opened_count} opened | {len(closed)} closed | {skipped_count} skipped by OBI")
+    print(f"\n=== Live Order Book Imbalance Report ({path.name}) ===")
+    print(f"Signals: {opened_count} opened | {len(closed)} closed | {skipped_count} skipped by OBI")
 
     if not closed:
-        print("No closed trades recorded yet. Check back after trades close at RSI <= 60.")
+        print("No closed trades yet. Once a paper trade closes at RSI <= 60, re-run this report.")
         return
 
     buckets: dict[str, list[dict[str, str]]] = {
@@ -54,7 +55,7 @@ def summarize(path: Path = OBI_LOG_PATH) -> None:
         else:
             buckets["Balanced (-0.10 < OBI < +0.10)"].append(r)
 
-    print(f"\n{'Bucket':36s} | {'Trades':6s} | {'WinRate':7s} | {'Total PnL':10s} | {'Avg PnL %':9s}")
+    print(f"\n{'Order Book State at Entry':36s} | {'Trades':6s} | {'WinRate':7s} | {'Total PnL':10s} | {'Avg PnL %':9s}")
     print("-" * 80)
     for label, rows in buckets.items():
         if not rows:
