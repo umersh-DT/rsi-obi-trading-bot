@@ -62,6 +62,7 @@ def _save_trades_csv(variant_label: str, trades: list[dict[str, Any]], path: Pat
     path.parent.mkdir(parents=True, exist_ok=True)
     headers = [
         "variant",
+        "side",
         "symbol",
         "opened_at_utc",
         "closed_at_utc",
@@ -84,6 +85,7 @@ def _save_trades_csv(variant_label: str, trades: list[dict[str, Any]], path: Pat
             w.writerow(
                 [
                     variant_label,
+                    tr.get("side", "SHORT"),
                     tr["symbol"],
                     tr["opened_at"],
                     tr["closed_at"],
@@ -106,10 +108,18 @@ async def _main() -> None:
     parser = argparse.ArgumentParser(
         description="Backtest RSI(14) Short strategy vs. Order Flow Imbalance (exports CSVs for Excel)."
     )
+    parser.add_argument(
+        "--side",
+        default="short",
+        choices=["short", "long", "both"],
+        help="Strategy direction: short (RSI>90), long (RSI<25), or both",
+    )
     parser.add_argument("--open-tf", default="4h", help="Opening timeframe (4h or 1d)")
     parser.add_argument("--close-tf", default="4h", help="Closing timeframe (15m, 1h, 4h, 1d)")
     parser.add_argument("--entry-rsi", type=float, default=90.0, help="Short entry RSI (default 90)")
     parser.add_argument("--exit-rsi", type=float, default=60.0, help="Short exit RSI (default 60)")
+    parser.add_argument("--long-entry-rsi", type=float, default=25.0, help="Long entry RSI (default 25)")
+    parser.add_argument("--long-exit-rsi", type=float, default=55.0, help="Long exit RSI (default 55)")
     parser.add_argument("--capital", type=float, default=500.0, help="Starting capital USDT")
     parser.add_argument("--pct", type=float, default=10.0, help="Capital percent per trade")
     parser.add_argument("--max-trades", type=int, default=2, help="Max concurrent open trades")
@@ -147,23 +157,45 @@ async def _main() -> None:
             print("ERROR: Could not load historical data from Binance.")
             return
 
-        configs: list[tuple[str, bool, float, float]] = [
-            ("Baseline (RSI only)", False, 1.0, 0.0),
-            ("OFI <=  0.00", True, 0.00, 0.0),
-            ("OFI <= -0.02", True, -0.02, 0.0),
-            ("OFI <= -0.05", True, -0.05, 0.0),
-            ("RSI only + SL 20%", False, 1.0, 20.0),
-            ("OFI <=  0.00 + SL 20%", True, 0.00, 20.0),
-        ]
+        side_upper = args.side.upper()
+        if side_upper == "LONG":
+            # (label, use_ofi, short_max_ofi, long_min_ofi, sl_pct)
+            configs = [
+                ("Baseline (RSI < 25)", False, 1.0, -1.0, 0.0),
+                ("OFI >=  0.00", True, 0.00, 0.00, 0.0),
+                ("OFI >= +0.02", True, -0.02, 0.02, 0.0),
+                ("OFI >= +0.05", True, -0.05, 0.05, 0.0),
+                ("OFI >= +0.10", True, -0.10, 0.10, 0.0),
+                ("OFI >= +0.05 + SL 20%", True, -0.05, 0.05, 20.0),
+            ]
+        elif side_upper == "BOTH":
+            configs = [
+                ("Baseline (RSI only)", False, 1.0, -1.0, 0.0),
+                ("OFI +/- 0.00", True, 0.00, 0.00, 0.0),
+                ("OFI +/- 0.02", True, -0.02, 0.02, 0.0),
+                ("OFI +/- 0.05", True, -0.05, 0.05, 0.0),
+                ("OFI +/- 0.05 + SL 20%", True, -0.05, 0.05, 20.0),
+            ]
+        else:
+            configs = [
+                ("Baseline (RSI > 90)", False, 1.0, -1.0, 0.0),
+                ("OFI <=  0.00", True, 0.00, 0.00, 0.0),
+                ("OFI <= -0.02", True, -0.02, 0.02, 0.0),
+                ("OFI <= -0.05", True, -0.05, 0.05, 0.0),
+                ("RSI only + SL 20%", False, 1.0, -1.0, 20.0),
+                ("OFI <=  0.00 + SL 20%", True, 0.00, 0.00, 20.0),
+            ]
 
         rows: list[tuple[str, dict[str, Any]]] = []
-        for label, use_ofi, max_ofi, sl_pct in configs:
+        for label, use_ofi, max_s_ofi, min_l_ofi, sl_pct in configs:
             res = await run_backtest(
                 client,
                 opening_timeframe=args.open_tf,
                 closing_timeframe=args.close_tf,
                 entry_rsi=args.entry_rsi,
                 exit_rsi=args.exit_rsi,
+                long_entry_rsi=args.long_entry_rsi,
+                long_exit_rsi=args.long_exit_rsi,
                 initial_capital=args.capital,
                 capital_pct_per_trade=args.pct,
                 max_open_trades=args.max_trades,
@@ -172,15 +204,26 @@ async def _main() -> None:
                 mode="paper",
                 lookback_bars=args.bars,
                 use_imbalance_filter=use_ofi,
-                max_entry_imbalance=max_ofi,
+                max_entry_imbalance=max_s_ofi,
+                min_long_imbalance=min_l_ofi,
                 stop_loss_pct=sl_pct,
+                side=side_upper,
                 preloaded_data=preloaded,
             )
             rows.append((label, res))
 
+        title_rule = (
+            f"LONG RSI(<{args.long_entry_rsi:.0f}->={args.long_exit_rsi:.0f})"
+            if side_upper == "LONG"
+            else (
+                f"BOTH Short(>{args.entry_rsi:.0f}->{args.exit_rsi:.0f}) & Long(<{args.long_entry_rsi:.0f}->{args.long_exit_rsi:.0f})"
+                if side_upper == "BOTH"
+                else f"SHORT RSI(>{args.entry_rsi:.0f}->{args.exit_rsi:.0f})"
+            )
+        )
         print(
-            f"\n=== RSI({args.entry_rsi:.0f}->{args.exit_rsi:.0f}) "
-            f"{args.open_tf.upper()}/{args.close_tf.upper()} | {len(preloaded)} coins | {args.bars} bars ==="
+            f"\n=== {title_rule} | {args.open_tf.upper()}/{args.close_tf.upper()} "
+            f"| {len(preloaded)} coins | {args.bars} bars ==="
         )
         header = (
             f"{'Variant':22s} | {'Trades':6s} | {'Skipped':7s} | {'WinRate':7s} | "

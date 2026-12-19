@@ -32,6 +32,7 @@ class _SimOpenTrade:
     closing_tf: str
     entry_rsi: float
     entry_imbalance: float = 0.0
+    side: str = "SHORT"
 
 
 async def _fetch_extended_klines(
@@ -123,9 +124,18 @@ async def run_backtest(
     use_imbalance_filter: bool = False,
     max_entry_imbalance: float = 0.0,
     stop_loss_pct: float = 0.0,
+    side: str = "SHORT",
+    long_entry_rsi: float = 25.0,
+    long_exit_rsi: float = 55.0,
+    min_long_imbalance: float = 0.05,
     preloaded_data: Optional[list[tuple[str, list[KlineBar], list[KlineBar]]]] = None,
 ) -> dict[str, Any]:
-    """Simulate exact portfolio RSI(14) > 90 Short strategy across historical Binance candles."""
+    """Simulate portfolio RSI(14) Short / Long / Both strategy across historical Binance candles."""
+    side_mode = side.upper().strip()
+    if side_mode not in ("SHORT", "LONG", "BOTH"):
+        side_mode = "SHORT"
+    allow_short = side_mode in ("SHORT", "BOTH")
+    allow_long = side_mode in ("LONG", "BOTH")
     open_tf = opening_timeframe if opening_timeframe in SUPPORTED_TIMEFRAMES else "4h"
     close_tf = (
         open_tf
@@ -154,7 +164,15 @@ async def run_backtest(
 
     # Build chronological event stream of entry opportunities and closing series per symbol
     warmup = max(50, rsi_period * 3)
-    closing_map: dict[str, tuple[list[KlineBar], list[Optional[float]], list[Optional[float]]]] = {}
+    closing_map: dict[
+        str,
+        tuple[
+            list[KlineBar],
+            list[Optional[float]],
+            list[Optional[float]],
+            list[Optional[float]],
+        ],
+    ] = {}
     entry_events: list[dict[str, Any]] = []
 
     window_start_ms: Optional[int] = None
@@ -163,10 +181,13 @@ async def run_backtest(
 
     for sym, obars, cbars in valid_data:
         c_closes = [b.close for b in cbars]
-        c_rsis, c_target60 = compute_rsi_and_target_series(
+        c_rsis, c_target_short_exit = compute_rsi_and_target_series(
             c_closes, exit_rsi, period=rsi_period
         )
-        closing_map[sym] = (cbars, c_rsis, c_target60)
+        _, c_target_long_exit = compute_rsi_and_target_series(
+            c_closes, long_exit_rsi, period=rsi_period
+        )
+        closing_map[sym] = (cbars, c_rsis, c_target_short_exit, c_target_long_exit)
 
         min_close_covered_ms = cbars[warmup].open_time
         if window_start_ms is None or min_close_covered_ms > window_start_ms:
@@ -175,55 +196,96 @@ async def run_backtest(
             window_end_ms = cbars[-1].close_time
 
         o_closes = [b.close for b in obars]
-        o_rsis, o_target90 = compute_rsi_and_target_series(
+        o_rsis, o_target_short = compute_rsi_and_target_series(
             o_closes, entry_rsi, period=rsi_period
+        )
+        _, o_target_long = compute_rsi_and_target_series(
+            o_closes, long_entry_rsi, period=rsi_period
         )
 
         in_overbought_wave = False
+        in_oversold_wave = False
         for idx in range(warmup, len(obars)):
             bar = obars[idx]
             if bar.close_time < min_close_covered_ms:
                 continue
 
             close_rsi = o_rsis[idx]
-            p90 = o_target90[idx]
+            bar_ofi = round(bar.taker_imbalance, 4)
 
-            triggered = False
-            fill_price = bar.close
-            trig_rsi = close_rsi or 0.0
-            trig_time_ms = bar.close_time
-
-            if intrabar_trigger and p90 is not None and bar.high > p90:
-                triggered = True
-                fill_price = max(bar.open, p90 * 1.0005)
-                trig_rsi = max(entry_rsi + 0.15, close_rsi or (entry_rsi + 0.15))
-                # Approximate intrabar trigger midway through bar
-                trig_time_ms = (bar.open_time + bar.close_time) // 2
-            elif close_rsi is not None and close_rsi > entry_rsi:
-                triggered = True
+            if allow_short:
+                p90 = o_target_short[idx]
+                triggered = False
                 fill_price = bar.close
-                trig_rsi = close_rsi
+                trig_rsi = close_rsi or 0.0
                 trig_time_ms = bar.close_time
 
-            if triggered and not in_overbought_wave:
-                bar_ofi = round(bar.taker_imbalance, 4)
-                if use_imbalance_filter and bar_ofi > max_entry_imbalance:
-                    filtered_by_imbalance += 1
-                    continue
-                entry_events.append(
-                    {
-                        "time_ms": trig_time_ms,
-                        "symbol": sym,
-                        "price": fill_price,
-                        "rsi": round(trig_rsi, 2),
-                        "imbalance": bar_ofi,
-                    }
-                )
-                in_overbought_wave = True
-            elif (close_rsi is not None and close_rsi < entry_rsi) and not triggered:
-                in_overbought_wave = False
+                if intrabar_trigger and p90 is not None and bar.high > p90:
+                    triggered = True
+                    fill_price = max(bar.open, p90 * 1.0005)
+                    trig_rsi = max(entry_rsi + 0.15, close_rsi or (entry_rsi + 0.15))
+                    trig_time_ms = (bar.open_time + bar.close_time) // 2
+                elif close_rsi is not None and close_rsi > entry_rsi:
+                    triggered = True
+                    fill_price = bar.close
+                    trig_rsi = close_rsi
+                    trig_time_ms = bar.close_time
 
-    entry_events.sort(key=lambda e: (e["time_ms"], -e["rsi"]))
+                if triggered and not in_overbought_wave:
+                    if use_imbalance_filter and bar_ofi > max_entry_imbalance:
+                        filtered_by_imbalance += 1
+                    else:
+                        entry_events.append(
+                            {
+                                "time_ms": trig_time_ms,
+                                "symbol": sym,
+                                "side": "SHORT",
+                                "price": fill_price,
+                                "rsi": round(trig_rsi, 2),
+                                "imbalance": bar_ofi,
+                            }
+                        )
+                        in_overbought_wave = True
+                elif (close_rsi is not None and close_rsi < entry_rsi) and not triggered:
+                    in_overbought_wave = False
+
+            if allow_long:
+                p25 = o_target_long[idx]
+                triggered_l = False
+                fill_price_l = bar.close
+                trig_rsi_l = close_rsi or 100.0
+                trig_time_ms_l = bar.close_time
+
+                if intrabar_trigger and p25 is not None and bar.low < p25:
+                    triggered_l = True
+                    fill_price_l = min(bar.open, p25) if bar.open < p25 else p25 * 1.0005
+                    trig_rsi_l = min(long_entry_rsi - 0.15, close_rsi or (long_entry_rsi - 0.15))
+                    trig_time_ms_l = (bar.open_time + bar.close_time) // 2
+                elif close_rsi is not None and close_rsi < long_entry_rsi:
+                    triggered_l = True
+                    fill_price_l = bar.close
+                    trig_rsi_l = close_rsi
+                    trig_time_ms_l = bar.close_time
+
+                if triggered_l and not in_oversold_wave:
+                    if use_imbalance_filter and bar_ofi < min_long_imbalance:
+                        filtered_by_imbalance += 1
+                    else:
+                        entry_events.append(
+                            {
+                                "time_ms": trig_time_ms_l,
+                                "symbol": sym,
+                                "side": "LONG",
+                                "price": fill_price_l,
+                                "rsi": round(trig_rsi_l, 2),
+                                "imbalance": bar_ofi,
+                            }
+                        )
+                        in_oversold_wave = True
+                elif (close_rsi is not None and close_rsi > long_entry_rsi) and not triggered_l:
+                    in_oversold_wave = False
+
+    entry_events.sort(key=lambda e: (e["time_ms"], -abs(e["rsi"] - 50.0)))
 
     # Simulate portfolio chronologically with max_open_trades (2) & 10% capital per trade
     wallet = float(initial_capital)
@@ -245,7 +307,7 @@ async def run_backtest(
         still_open: list[_SimOpenTrade] = []
 
         for tr in active_trades:
-            cbars, c_rsis, c_t60 = closing_map[tr.symbol]
+            cbars, c_rsis, c_t_short_exit, c_t_long_exit = closing_map[tr.symbol]
             exited = False
             for idx, cbar in enumerate(cbars):
                 if cbar.open_time <= tr.entry_time_ms:
@@ -254,57 +316,106 @@ async def run_backtest(
                     break
 
                 crsi = c_rsis[idx]
-                p60 = c_t60[idx]
-                if stop_loss_pct > 0.0:
-                    sl_price = tr.entry_price * (1.0 + stop_loss_pct / 100.0)
-                    if cbar.high >= sl_price:
-                        exit_p = max(cbar.open, sl_price)
+                if tr.side == "LONG":
+                    p_ex = c_t_long_exit[idx]
+                    if stop_loss_pct > 0.0:
+                        sl_price = tr.entry_price * (1.0 - stop_loss_pct / 100.0)
+                        if cbar.low <= sl_price:
+                            exit_p = min(cbar.open, sl_price)
+                            exit_t = min(cutoff_ms, (cbar.open_time + cbar.close_time) // 2)
+                            exits_to_apply.append(
+                                (
+                                    exit_t,
+                                    tr,
+                                    exit_p,
+                                    crsi if crsi is not None else tr.entry_rsi,
+                                    f"Stop-Loss hit (-{stop_loss_pct:.1f}%)",
+                                )
+                            )
+                            exited = True
+                            break
+                    if intrabar_trigger and p_ex is not None and cbar.high >= p_ex:
+                        exit_p = max(cbar.open, p_ex)
                         exit_t = min(cutoff_ms, (cbar.open_time + cbar.close_time) // 2)
                         exits_to_apply.append(
                             (
                                 exit_t,
                                 tr,
                                 exit_p,
-                                crsi if crsi is not None else tr.entry_rsi,
-                                f"Stop-Loss hit (+{stop_loss_pct:.1f}%)",
+                                max(long_exit_rsi, crsi or long_exit_rsi),
+                                f"{tr.closing_tf.upper()} RSI touched ≥ {long_exit_rsi:.0f}",
                             )
                         )
                         exited = True
                         break
+                    elif crsi is not None and crsi >= long_exit_rsi and cbar.close_time <= cutoff_ms:
+                        exits_to_apply.append(
+                            (
+                                cbar.close_time,
+                                tr,
+                                cbar.close,
+                                crsi,
+                                f"{tr.closing_tf.upper()} RSI closed {crsi:.2f} ≥ {long_exit_rsi:.0f}",
+                            )
+                        )
+                        exited = True
+                        break
+                else:
+                    p60 = c_t_short_exit[idx]
+                    if stop_loss_pct > 0.0:
+                        sl_price = tr.entry_price * (1.0 + stop_loss_pct / 100.0)
+                        if cbar.high >= sl_price:
+                            exit_p = max(cbar.open, sl_price)
+                            exit_t = min(cutoff_ms, (cbar.open_time + cbar.close_time) // 2)
+                            exits_to_apply.append(
+                                (
+                                    exit_t,
+                                    tr,
+                                    exit_p,
+                                    crsi if crsi is not None else tr.entry_rsi,
+                                    f"Stop-Loss hit (+{stop_loss_pct:.1f}%)",
+                                )
+                            )
+                            exited = True
+                            break
 
-                if intrabar_trigger and p60 is not None and cbar.low <= p60:
-                    exit_p = min(cbar.open, p60)
-                    exit_t = min(cutoff_ms, (cbar.open_time + cbar.close_time) // 2)
-                    exits_to_apply.append(
-                        (
-                            exit_t,
-                            tr,
-                            exit_p,
-                            min(exit_rsi, crsi or exit_rsi),
-                            f"{tr.closing_tf.upper()} RSI touched ≤ {exit_rsi:.0f}",
+                    if intrabar_trigger and p60 is not None and cbar.low <= p60:
+                        exit_p = min(cbar.open, p60)
+                        exit_t = min(cutoff_ms, (cbar.open_time + cbar.close_time) // 2)
+                        exits_to_apply.append(
+                            (
+                                exit_t,
+                                tr,
+                                exit_p,
+                                min(exit_rsi, crsi or exit_rsi),
+                                f"{tr.closing_tf.upper()} RSI touched ≤ {exit_rsi:.0f}",
+                            )
                         )
-                    )
-                    exited = True
-                    break
-                elif crsi is not None and crsi <= exit_rsi and cbar.close_time <= cutoff_ms:
-                    exits_to_apply.append(
-                        (
-                            cbar.close_time,
-                            tr,
-                            cbar.close,
-                            crsi,
-                            f"{tr.closing_tf.upper()} RSI closed {crsi:.2f} ≤ {exit_rsi:.0f}",
+                        exited = True
+                        break
+                    elif crsi is not None and crsi <= exit_rsi and cbar.close_time <= cutoff_ms:
+                        exits_to_apply.append(
+                            (
+                                cbar.close_time,
+                                tr,
+                                cbar.close,
+                                crsi,
+                                f"{tr.closing_tf.upper()} RSI closed {crsi:.2f} ≤ {exit_rsi:.0f}",
+                            )
                         )
-                    )
-                    exited = True
-                    break
+                        exited = True
+                        break
 
             if not exited:
                 still_open.append(tr)
 
         exits_to_apply.sort(key=lambda item: item[0])
         for exit_t, tr, exit_p, ex_rsi, reason in exits_to_apply:
-            gross_pnl = (tr.entry_price - exit_p) * tr.quantity
+            gross_pnl = (
+                (exit_p - tr.entry_price) * tr.quantity
+                if tr.side == "LONG"
+                else (tr.entry_price - exit_p) * tr.quantity
+            )
             exit_fee = (exit_p * tr.quantity) * TAKER_FEE
             net_pnl = gross_pnl - tr.entry_fee - exit_fee
             pnl_pct = (net_pnl / tr.margin_usdt) * 100.0 if tr.margin_usdt > 0 else 0.0
@@ -318,6 +429,7 @@ async def run_backtest(
             closed_trades.append(
                 {
                     "symbol": tr.symbol,
+                    "side": tr.side,
                     "opening_tf": tr.opening_tf,
                     "closing_tf": tr.closing_tf,
                     "opened_at": _ms_to_utc(tr.entry_time_ms),
@@ -368,6 +480,7 @@ async def run_backtest(
                 closing_tf=close_tf,
                 entry_rsi=ev["rsi"],
                 entry_imbalance=ev.get("imbalance", 0.0),
+                side=ev.get("side", "SHORT"),
             )
         )
 
@@ -379,10 +492,15 @@ async def run_backtest(
     open_at_end: list[dict[str, Any]] = []
     unrealized_end = 0.0
     for tr in active_trades:
-        cbars, c_rsis, _ = closing_map[tr.symbol]
+        cbars, c_rsis, _, _ = closing_map[tr.symbol]
         last_p = cbars[-1].close
         last_rsi = c_rsis[-1]
-        upnl = (tr.entry_price - last_p) * tr.quantity - (last_p * tr.quantity * TAKER_FEE)
+        raw_upnl = (
+            (last_p - tr.entry_price) * tr.quantity
+            if tr.side == "LONG"
+            else (tr.entry_price - last_p) * tr.quantity
+        )
+        upnl = raw_upnl - (last_p * tr.quantity * TAKER_FEE)
         unrealized_end += upnl
         open_at_end.append(
             {
@@ -417,6 +535,7 @@ async def run_backtest(
 
     return {
         "symbols_scanned": len(valid_data),
+        "side": side_mode,
         "lookback_bars": lookback_bars,
         "use_imbalance_filter": use_imbalance_filter,
         "max_entry_imbalance": max_entry_imbalance,
