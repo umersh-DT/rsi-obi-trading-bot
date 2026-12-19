@@ -1,53 +1,48 @@
-# RSI(14) + Order Book Imbalance Short Bot (CLI Edition)
+# RSI(14) + Order Flow / Order Book Imbalance Bot (CLI Edition)
 
-A clean, lightweight Python CLI toolkit to **backtest** and **paper-test** the **RSI(14) > 90 Short-Only** strategy with **Order Book Imbalance (OBI)** on Binance USDⓈ-M Perpetual Futures—with **Excel-ready CSV reports** and zero web-dashboard clutter.
+A clean, lightweight Python CLI toolkit to **backtest** and **paper-test** our refined Binance USDⓈ-M Perpetual Futures strategy—with **Excel-ready CSV reports** and zero web-dashboard clutter.
 
 ---
 
-## Strategy Rules (Plain English)
-1. **Entry (`SHORT`, `1x` Cross Margin):** When a coin's `4H` (or `1D`) **RSI(14) > 90**, open a short (`10%` of capital per trade, max `2` open trades).
-2. **Order Book Imbalance (OBI) Check:** Reads Binance's live `/fapi/v1/depth` order book right before entry:
-   - `OBI < 0` → Sellers outweigh buyers (favorable for shorting)
-   - `OBI > 0` → Buyers outweigh sellers (pump may still have momentum)
-3. **Exit:** Close automatically when **RSI(14) <= 60** (or optional stop-loss).
+## Winning Strategy Rules (Zero-Lookahead Backtested)
+1. **SHORT (Top 25 Gainers):** Closed `4H RSI(14) > 90` **and** `OFI <= -0.02` (`-2%` selling flow) → Close at `4H RSI <= 60`.
+2. **LONG (Top 25 Losers):** **Bullish RSI Divergence (`<= 25`) + Green Reversal Candle** **and** `OFI >= +0.02` (`+2%` buying flow) → Close at `4H RSI >= 50`.
+3. **Risk & Leverage (Configurable):** Defaults to balanced **`5x` Cross with `4%` margin** (`20%` exposure/trade, max `2` open). Adjustable via `--leverage`, `--pct`, and `--sl-pct`.
 
 ---
 
 ## What API Keys Are Needed?
-- **Backtesting (`backtest.py`):** **None** (uses public Binance data)
-- **Live Paper + Order Book Tracking (`paper_obi_tracker.py`):** **None** (uses public live prices & `/fapi/v1/depth`)
-- **Testnet / Live Trading (later, only after proving edge):** Binance Futures API Key & Secret in `.env` (see [.env.example](.env.example); enable **Futures** only, never Withdrawals).
+- **Backtesting (`backtest.py`):** **None** (public Binance data)
+- **Paper Mode + Live OBI Tracking (`paper_obi_tracker.py`):** **None** (public Binance data)
+- **Testnet / Live Trading (later):** Binance Futures API Key & Secret in `.env` (see [.env.example](.env.example); enable **Futures** only, never Withdrawals).
 
 ---
 
-## The 3 Commands You Need
+## Quick Start Commands
 
-### 1. Run Historical Backtest + Export Excel CSVs
-Compares Baseline (RSI only) vs. Order Flow Imbalance (OFI) thresholds & Stop-Loss, and saves `reports/backtest_comparison.csv` and `reports/backtest_trades.csv`:
-```powershell
-.\.venv\Scripts\python.exe backtest.py --open-tf 4h --close-tf 4h --entry-rsi 90 --exit-rsi 60 --max-coins 30 --bars 1500
-```
-Test on specific coins (reproducible every time):
-```powershell
-.\.venv\Scripts\python.exe backtest.py --symbols BTCUSDT,ETHUSDT,SOLUSDT,AVAXUSDT,DOGEUSDT,XRPUSDT,LINKUSDT,SUIUSDT,ADAUSDT,NEARUSDT --bars 1500
-```
-
-### 2. Run Live Paper Mode + Order Book Imbalance Tracker
-Watches Binance Futures live in your terminal (shows the top 5 hottest RSI coins + their live OBI) and logs every `RSI > 90` entry & `RSI <= 60` exit to `reports/live_obi_signals.csv`:
+### 1. Run Live Paper Bot (Top 25 Gainers & Losers)
+Balanced default (`5x` Cross, `4%` margin):
 ```powershell
 .\.venv\Scripts\python.exe paper_obi_tracker.py
 ```
-*(Optional: add `--filter-obi --max-obi -0.10` to only open trades when sellers dominate the order book.)*
+Safest (`1x`, `10%` margin) or Aggressive Paper Test (`20x`, `2%`–`4%` margin):
+```powershell
+.\.venv\Scripts\python.exe paper_obi_tracker.py --leverage 1 --pct 10
+.\.venv\Scripts\python.exe paper_obi_tracker.py --leverage 20 --pct 2
+```
 
-### 3. View Your Live OBI Results Summary
-Prints win rate and profit/loss split by **Sellers Dominating** vs. **Buyers Dominating**:
+### 2. Run Historical Backtest + Export Excel CSVs
+```powershell
+.\.venv\Scripts\python.exe backtest.py --side both --wait-close --max-coins 30 --bars 1500
+```
+Exports `reports/backtest_comparison.csv` and `reports/backtest_trades.csv`.
+
+### 3. View Your Live Paper OBI Summary
 ```powershell
 .\.venv\Scripts\python.exe report.py
 ```
 
----
-
-## Run Unit Tests
+### 4. Run Unit Tests
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
