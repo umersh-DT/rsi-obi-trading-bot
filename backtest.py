@@ -126,6 +126,11 @@ async def _main() -> None:
     parser.add_argument("--max-coins", type=int, default=30, help="Number of top coins to scan")
     parser.add_argument("--bars", type=int, default=1500, help="Historical candles per coin")
     parser.add_argument(
+        "--wait-close",
+        action="store_true",
+        help="Strict zero-lookahead mode: only enter/exit on closed candles at bar.close",
+    )
+    parser.add_argument(
         "--symbols",
         default="",
         help="Optional comma-separated coins (e.g. BTCUSDT,ETHUSDT,SOLUSDT,AVAXUSDT,DOGEUSDT)",
@@ -208,6 +213,7 @@ async def _main() -> None:
                 min_long_imbalance=min_l_ofi,
                 stop_loss_pct=sl_pct,
                 side=side_upper,
+                intrabar_trigger=not args.wait_close,
                 preloaded_data=preloaded,
             )
             rows.append((label, res))
@@ -221,9 +227,10 @@ async def _main() -> None:
                 else f"SHORT RSI(>{args.entry_rsi:.0f}->{args.exit_rsi:.0f})"
             )
         )
+        mode_tag = "CLOSE-ONLY (Zero Lookahead)" if args.wait_close else "INTRABAR"
         print(
             f"\n=== {title_rule} | {args.open_tf.upper()}/{args.close_tf.upper()} "
-            f"| {len(preloaded)} coins | {args.bars} bars ==="
+            f"| {mode_tag} | {len(preloaded)} coins | {args.bars} bars ==="
         )
         header = (
             f"{'Variant':22s} | {'Trades':6s} | {'Skipped':7s} | {'WinRate':7s} | "
